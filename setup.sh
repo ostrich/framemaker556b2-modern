@@ -1,78 +1,72 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+caller_dir=$PWD
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+APP_NAME='FrameMaker 5.5.6 Beta 2'
+source "$root/scripts/common.sh"
+source "$root/scripts/setup-common.sh"
+
 if (( $# != 0 )); then
     printf 'Usage: %s\nSet FRAMEMAKER_ARCHIVE or FRAMEMAKER_HELP_ARCHIVE to use local archives.\n' "$0" >&2
     exit 2
 fi
-downloads="$root/downloads"
+begin_setup
+require_commands flock sha256sum "${CC:-gcc}"
+mkdir -p "$root/state" "$root/downloads"
+lock_runtime "$root/state/session.lock"
+stage=$(mktemp -d "$root/.runtime.XXXXXXXX")
+trap cleanup_setup EXIT
+downloads=$root/downloads
 adobe=https://archive.org/download/fmlinux2
+maker_sha=91f14640fe558702fbb7ca745c1a232d080151b0ba4c74f9aea84c2f5e83cf7c
 main_sha=133d8726988757b8d6fde9a36a0415a0183a18aa3785fc043962545dd2da9ab4
 help_sha=fc855bec1b6c21825985a35fca409f02aa9c6169a4d5162b6d03687aaca41949
 
-check_sha256() {
-    local actual
-    actual=$(sha256sum < "$2") || return 1
-    [[ ${actual%% *} == "$1" ]] || {
-        printf 'SHA-256 verification failed for %s\n' "$2" >&2
-        return 1
-    }
-}
-
-stage=$(mktemp -d "$root/.runtime.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
-mkdir -p "$downloads"
-
-fetch_verified() {
-    local url=$1 digest=$2 destination=$3
-    if [[ -f "$destination" ]] && check_sha256 "$digest" "$destination" 2>/dev/null; then
-        return
-    fi
-    printf 'Downloading %s\n' "${destination##*/}"
-    curl -fL --retry 2 "$url" -o "$stage/download" || return 1
-    check_sha256 "$digest" "$stage/download" || return 1
-    mv -fT -- "$stage/download" "$destination"
-}
-
-if [[ -v FRAMEMAKER_ARCHIVE ]]; then
-    archive=$FRAMEMAKER_ARCHIVE
-    check_sha256 "$main_sha" "$archive"
-elif [[ -f "$root/fmlinux2.tar.gz" ]]; then
-    archive="$root/fmlinux2.tar.gz"
-    check_sha256 "$main_sha" "$archive"
-else
-    archive="$downloads/fmlinux2.tar.gz"
-    fetch_verified "$adobe/fmlinux2.tar.gz" "$main_sha" "$archive"
-fi
-
 install_help() {
     local destination="$1/FM556_linux/fminit/usenglish/Help"
-    local help_archive
-    if [[ -v FRAMEMAKER_HELP_ARCHIVE ]]; then
-        help_archive=$FRAMEMAKER_HELP_ARCHIVE
-        check_sha256 "$help_sha" "$help_archive" || return 1
-    elif [[ -f "$root/help.tar.gz" ]]; then
-        help_archive="$root/help.tar.gz"
-        check_sha256 "$help_sha" "$help_archive" || return 1
-    else
-        help_archive="$downloads/help.tar.gz"
-        fetch_verified "$adobe/help.tar.gz" "$help_sha" "$help_archive" || return 1
+    if [[ ! -v FRAMEMAKER_HELP_ARCHIVE && -r "$destination/Maker/helptoc.fm" ]]; then
+        status "Using installed FrameMaker help"
+        return 0
     fi
-    if [[ ! -r "$destination/Maker/helptoc.fm" ]]; then
-        mkdir "$stage/help" || return 1
-        tar -xzf "$help_archive" --no-same-owner --no-same-permissions -C "$stage/help" ./Help || return 1
-        mv -nT -- "$stage/help/Help" "$destination" || return 1
+
+    resolve_media FRAMEMAKER_HELP_ARCHIVE help.tar.gz "$adobe/help.tar.gz" \
+        "$downloads/help.tar.gz" "$help_sha" || return
+    local help_archive=$media_path
+
+    if [[ -r "$destination/Maker/helptoc.fm" ]]; then
+        return 0
     fi
-    if [[ ! -r "$destination/Maker/helptoc.fm" ]]; then
-        printf 'Could not install online help in %s.\n' "$destination" >&2
+    if ! command -v tar >/dev/null; then
+        error "Install tar to extract FrameMaker help."
         return 1
     fi
-    printf 'FrameMaker online help is installed.\n'
+    mkdir "$stage/help" || return
+    tar -xzf "$help_archive" --no-same-owner --no-same-permissions -C "$stage/help" ./Help || return
+    if [[ ! -r "$stage/help/Help/Maker/helptoc.fm" ]]; then
+        error "FrameMaker help is incomplete in $help_archive."
+        return 1
+    fi
+    if [[ -e "$destination" || -L "$destination" ]]; then
+        error "Move the incomplete help directory $destination aside and rerun setup."
+        return 1
+    fi
+    mv -T -- "$stage/help/Help" "$destination" || return
+    status "Installed FrameMaker help"
 }
 
 help_warning() {
-    printf 'Warning: could not install optional online help. Continuing with FrameMaker setup.\n' >&2
+    warn "FrameMaker is usable without online help. Rerun setup to try installing help again."
+}
+
+runtime_usable() {
+    local path=$1
+    [[ -x "$path/FM556_linux/bin/linuxm.glibc2.i386/maker" &&
+        -x "$path/lib/ld-linux.so.2" && -r "$path/lib/libc.so.6" &&
+        -r "$path/lib/libX11.so.6" && -d "$path/locale" &&
+        -r "$path/fonts/misc/fonts.dir" && -r "$path/fonts/75dpi/fonts.dir" &&
+        -r "$path/fonts/100dpi/fonts.dir" ]] &&
+        matches_sha256 "$path/FM556_linux/bin/linuxm.glibc2.i386/maker" "$maker_sha"
 }
 
 build_shim() {
@@ -96,26 +90,41 @@ To launch with a writable copy of the bundled overview, run:
 EOF
 }
 
-if [[ -e "$root/runtime" ]]; then
-    install_help "$root/runtime" || help_warning
+if [[ ! -v FRAMEMAKER_ARCHIVE ]] && runtime_usable "$root/runtime"; then
+    setup_step "Updating the installed compatibility shim"
     build_shim "$root/runtime"
-    printf 'FrameMaker shim updated. Run ./run-framemaker.sh.\n'
+    setup_step "Checking optional FrameMaker help"
+    install_help "$root/runtime" || help_warning
+    setup_ready run-framemaker.sh
     print_overview_command
     exit 0
 fi
 
+require_commands ar tar
+setup_step "Resolving FrameMaker archive"
+resolve_media FRAMEMAKER_ARCHIVE fmlinux2.tar.gz "$adobe/fmlinux2.tar.gz" \
+    "$downloads/fmlinux2.tar.gz" "$main_sha"
+archive=$media_path
+
+setup_step "Extracting FrameMaker"
 mkdir -p "$stage/runtime/"{lib,fonts}
 tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$stage/runtime"
+setup_step "Checking optional FrameMaker help"
+help_dir=FM556_linux/fminit/usenglish/Help
+if [[ -r "$root/runtime/$help_dir/Maker/helptoc.fm" && ! -e "$stage/runtime/$help_dir" ]]; then
+    cp -a "$root/runtime/$help_dir" "$stage/runtime/$help_dir"
+fi
 install_help "$stage/runtime" || help_warning
 
 debian=https://archive.debian.org/debian
 fetch_package() {
     local path=$1 digest=$2 source="$downloads/${1##*/}"
-    fetch_verified "$debian/$path" "$digest" "$source"
-    mkdir -p "$stage/packages/$3"
-    ar p "$source" data.tar.gz | tar -xz --no-same-owner --no-same-permissions -C "$stage/packages/$3"
+    fetch_verified "$debian/$path" "$source" "$digest"
+    status "Extracting ${source##*/}"
+    extract_deb_data "$source" "$stage/packages/$3"
 }
 
+setup_step "Resolving and extracting runtime dependencies"
 fetch_package pool/main/g/glibc/libc6_2.3.6.ds1-13etch10+b1_i386.deb \
     84222fbeea2b23d20a23d1fe5f32cd59a099edfdfa2cb0c3c1777665a62a2e93 libc
 fetch_package pool/main/x/xfree86/xlibs_4.1.0-16woody6_i386.deb \
@@ -133,7 +142,10 @@ cp -a "$stage/packages/xlibs/usr/X11R6/lib/X11/locale" "$stage/runtime/"
 for entry in base:misc dpi75:75dpi dpi100:100dpi; do
     cp -a "$stage/packages/${entry%:*}/usr/X11R6/lib/X11/fonts/${entry#*:}" "$stage/runtime/fonts/"
 done
+setup_step "Building the compatibility shim"
+runtime_usable "$stage/runtime" || die "The staged FrameMaker runtime is incomplete."
 build_shim "$stage/runtime"
-mv -nT -- "$stage/runtime" "$root/runtime"
-printf 'FrameMaker is ready. Run ./run-framemaker.sh.\n'
+setup_step "Installing the runtime"
+publish_paths "$stage" "$root" runtime
+setup_ready run-framemaker.sh
 print_overview_command

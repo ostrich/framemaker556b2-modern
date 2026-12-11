@@ -13,7 +13,7 @@ enum {
 
 static void patch_error(void)
 {
-    static const char message[] = "FrameMaker: cannot apply the Beta 2 Maker patch\n";
+    static const char message[] = "Error: Could not apply the FrameMaker Beta 2 compatibility patch. Run ./setup.sh.\n";
     write(2, message, sizeof(message) - 1);
     _exit(1);
 }

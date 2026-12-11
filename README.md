@@ -1,10 +1,10 @@
-# FrameMaker 5.5.6 Beta 2 on Linux
+# FrameMaker 5.5.6 Beta 2 on modern Linux
 
-Run Adobe's native i386 FrameMaker Linux beta on an x86-64 Linux host. The launcher starts Adobe's full editor with native **Save** and **Save As**.
+Run Adobe’s native Linux/i386 beta of FrameMaker 5.5.6.
 
-## Run FrameMaker
+**No system-wide install.** Run setup and launch as your regular user. The scripts leave host packages and system configuration untouched. The runtime, downloads, and default app profile live in this checkout.
 
-Use an x86-64 kernel with i386 executable support and a local X11 or Xwayland session. Setup needs Bash, curl, tar, GNU binutils and a compiler that can emit i386 code with `-m32`. The launcher needs bubblewrap, flock, xset and the host package that provides `/lib/ld-linux.so.2`. On Arch Linux the relevant packages are `lib32-glibc`, `bubblewrap` and `xorg-xset`.
+## Setup and launch
 
 Run from this checkout.
 
@@ -15,15 +15,23 @@ Run from this checkout.
 
 Setup downloads `fmlinux2.tar.gz` from the Internet Archive and the pinned runtime and bitmap fonts from Debian. It also tries to fetch and install `help.tar.gz`. If online help is unavailable, setup warns and continues, and you can rerun it later to install help. Downloads are verified by SHA-256 and cached under `downloads/`. [Archived Adobe beta downloads](https://archive.org/download/fmlinux2)
 
-To use local copies, place `fmlinux2.tar.gz` and `help.tar.gz` in the checkout root or set `FRAMEMAKER_ARCHIVE` and `FRAMEMAKER_HELP_ARCHIVE` to their paths. For each file, setup checks the environment override first, then the checkout root, then the download cache.
+To use local copies, place `fmlinux2.tar.gz` and `help.tar.gz` in the checkout root or set `FRAMEMAKER_ARCHIVE` and `FRAMEMAKER_HELP_ARCHIVE` to their paths.
 
-Run setup and the launcher as your regular user. Setup keeps FrameMaker and its compatibility libraries inside the checkout. The launcher runs FrameMaker in a bubblewrap sandbox with a private network, read-only mounts for the Adobe installation and host system files, and a writable home backed by `state/home/`. Library overrides apply inside the sandbox. The launcher adds the bundled bitmap fonts to your X11 session and removes the font paths it added on exit.
+## Requirements
+
+- x86-64 Linux with i386 execution and a local X11 or Xwayland session.
+- Setup needs Bash, GNU binutils, `tar`, `flock`, `sha256sum`, and GCC or another compiler that can emit i386 code with `-m32`. Install `curl` for automatic downloads.
+- The launcher needs `bwrap` (bubblewrap), `flock`, `xset`, and the host package that provides `/lib/ld-linux.so.2`. On Arch Linux, install `lib32-glibc`, `bubblewrap`, and `xorg-xset`.
+
+## Using FrameMaker
+
+The full editor supports **Save** and **Save As**.
 
 To open the bundled `Overview.fm`, use the command printed at the end of `./setup.sh`. The document was saved with older Symbol font metrics. If FrameMaker asks to reformat it, choose **OK** to open it.
 
-The launcher creates a local personal license at `state/home/fminit/licenses` on first launch. It patches the beta expiration check and local broker calls in memory. [Adobe's end-of-beta announcement](https://lwn.net/2000/1130/a/noframe.php3)
+The launcher creates a local personal license at `state/home/fminit/licenses` on first launch. [Adobe's end-of-beta announcement](https://lwn.net/2000/1130/a/noframe.php3)
 
-To open a file directly, place a copy in `state/home/` and use its sandbox path.
+FrameMaker’s writable home is `state/home/`. To open a file directly, put a copy there and use its `/home/frame/` path.
 
 ```sh
 ./run-framemaker.sh -nosplash -file /home/frame/example.mif
@@ -32,5 +40,13 @@ To open a file directly, place a copy in `state/home/` and use its sandbox path.
 **EXIT** asks whether to save unsaved documents and books before closing.
 
 Click **HELP** on the button bar to open the installed online help. The launcher uses Adobe's `-noapi` option, and RPC registration can still produce a console warning. Printing and export remain unverified.
+
+## How it works
+
+The launcher runs the native i386 Maker executable with a staged Debian glibc and X11 runtime. A preload shim checks the original instruction bytes before patching the beta expiration check and broker calls in memory. Maker still reads a local personal license.
+
+Bubblewrap maps the legacy ELF interpreter for the i386 helper programs, puts Adobe's installation under `/opt/framemaker`, and backs the writable `/home/frame` with `state/home/`. Maker uses the host's X11 or Xwayland session and the launcher temporarily registers the bundled bitmap fonts.
+
+## License
 
 The launcher and shim source are [MIT-licensed](LICENSE). The Adobe beta and Debian runtime are downloaded separately.

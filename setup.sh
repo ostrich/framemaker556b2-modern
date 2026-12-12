@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CDPATH
 
 caller_dir=$PWD
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -60,13 +61,23 @@ help_warning() {
 }
 
 runtime_usable() {
-    local path=$1
-    [[ -x "$path/FM556_linux/bin/linuxm.glibc2.i386/maker" &&
-        -x "$path/lib/ld-linux.so.2" && -r "$path/lib/libc.so.6" &&
-        -r "$path/lib/libX11.so.6" && -d "$path/locale" &&
+    local path=$1 maker="$1/FM556_linux/bin/linuxm.glibc2.i386/maker"
+    local lib="$1/lib" library dependencies
+    [[ -x "$maker" && -x "$lib/ld-linux.so.2" && -d "$path/locale" &&
         -r "$path/fonts/misc/fonts.dir" && -r "$path/fonts/75dpi/fonts.dir" &&
-        -r "$path/fonts/100dpi/fonts.dir" ]] &&
-        matches_sha256 "$path/FM556_linux/bin/linuxm.glibc2.i386/maker" "$maker_sha"
+        -r "$path/fonts/100dpi/fonts.dir" ]] || return 1
+    matches_sha256 "$maker" "$maker_sha" || return 1
+
+    # The legacy loader can fall back to incompatible host libraries. Check
+    # both glibc variants before testing resolution on the current CPU.
+    for library in libc.so.6 libm.so.6 libdl.so.2; do
+        [[ -s "$lib/$library" && -s "$lib/tls/$library" ]] || return 1
+    done
+    [[ -s "$lib/libX11.so.6" ]] || return 1
+    dependencies=$("$lib/ld-linux.so.2" --library-path "$lib" --list "$maker") || return 1
+    for library in libX11.so.6 libc.so.6 libm.so.6 libdl.so.2; do
+        [[ "$dependencies" == *"$library => $lib/"* ]] || return 1
+    done
 }
 
 build_shim() {
